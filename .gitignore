@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.db
+.env
+.pytest_cache/
+
+# 项目学习文档，不上传
+ARCHITECTURE.md
+QA-REVIEW.md
+

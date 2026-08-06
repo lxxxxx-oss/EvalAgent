@@ -1,0 +1,8 @@
+{
+  "name": "code-quality",
+  "version": "1.0.0",
+  "description": "Detects unfinished TODO/FIXME markers in added production code",
+  "entrypoint": "skill.py",
+  "sha256": "618cc82680622ee4b3529a5bd0b45e933bde7c055b4cc91309b3401121f667c2",
+  "permissions": []
+}

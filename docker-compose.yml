@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: evalagent
+      POSTGRES_USER: evalagent
+      POSTGRES_PASSWORD: ${EVALAGENT_POSTGRES_PASSWORD:?set EVALAGENT_POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evalagent"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  evalagent:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      EVALAGENT_HOST: 0.0.0.0
+      EVALAGENT_DATABASE_URL: postgresql://evalagent:${EVALAGENT_POSTGRES_PASSWORD:?set EVALAGENT_POSTGRES_PASSWORD}@postgres:5432/evalagent
+      EVALAGENT_REDIS_URL: redis://redis:6379/0
+      EVALAGENT_ASYNC_WORKERS: 4
+      EVALAGENT_SKILLS_DIR: /app/skills
+      EVALAGENT_AUTH_REQUIRED: "true"
+      EVALAGENT_AUTH_SECRET: ${EVALAGENT_AUTH_SECRET:?set EVALAGENT_AUTH_SECRET}
+      EVALAGENT_BOOTSTRAP_ADMIN_USERNAME: ${EVALAGENT_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      EVALAGENT_BOOTSTRAP_ADMIN_PASSWORD: ${EVALAGENT_BOOTSTRAP_ADMIN_PASSWORD:?set EVALAGENT_BOOTSTRAP_ADMIN_PASSWORD}
+    env_file:
+      - path: .env
+        required: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
