@@ -4,7 +4,5 @@ __pycache__/
 .env
 .pytest_cache/
 
-# 项目学习文档，不上传
-ARCHITECTURE.md
-QA-REVIEW.md
-LEARNING_PLAN.md
+# 本地学习与分析文档，不上传
+docs/learning/
