@@ -43,7 +43,6 @@ class ReleaseManager:
                 "Canary %s was automatically rolled back after exceeding its error budget." % skill_name,
             )
         return result
-
     def observe_shadow(
         self, tenant_id: str, skill_name: str, task_id: str, lane: str,
         primary: Dict[str, object], candidate: Optional[Dict[str, object]],

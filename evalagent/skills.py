@@ -133,6 +133,11 @@ class SkillRegistry:
         with self._lock:
             return list(self._skills.values())
 
+    def unregister(self, name: str) -> None:
+        with self._lock:
+            self._skills.pop(name, None)
+            self._info.pop(name, None)
+
     def list(self) -> List[dict]:
         with self._lock:
             values = []
@@ -146,29 +151,30 @@ class SkillRegistry:
         if not os.path.isdir(self.skills_dir):
             os.makedirs(self.skills_dir, exist_ok=True)
             return self.list()
-        for entry in os.scandir(self.skills_dir):
-            if not entry.is_dir():
-                continue
-            manifest_path = os.path.join(entry.path, "skill.json")
-            if not os.path.isfile(manifest_path):
-                continue
-            with open(manifest_path, "r", encoding="utf-8") as handle:
-                manifest = json.load(handle)
-            module_path = os.path.abspath(os.path.join(entry.path, manifest.get("entrypoint", "")))
-            if not module_path.startswith(os.path.abspath(entry.path) + os.sep):
-                raise ValueError("skill entrypoint escapes its directory: %s" % entry.name)
-            self._validate_manifest(manifest, module_path)
-            reviewer = SandboxedSkillReviewer(
-                manifest["name"], module_path, self.timeout_seconds, self.memory_mb,
-                self.container_image,
-            )
-            if not self.sandbox:
-                raise ValueError("dynamic skills require EVALAGENT_SKILL_SANDBOX=true")
-            self.register(
-                manifest["name"], reviewer, manifest["version"],
-                manifest.get("description", "Dynamic review skill"), module_path, True,
-                tuple(manifest.get("permissions", [])),
-            )
+        with os.scandir(self.skills_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                manifest_path = os.path.join(entry.path, "skill.json")
+                if not os.path.isfile(manifest_path):
+                    continue
+                with open(manifest_path, "r", encoding="utf-8") as handle:
+                    manifest = json.load(handle)
+                module_path = os.path.abspath(os.path.join(entry.path, manifest.get("entrypoint", "")))
+                if not module_path.startswith(os.path.abspath(entry.path) + os.sep):
+                    raise ValueError("skill entrypoint escapes its directory: %s" % entry.name)
+                self._validate_manifest(manifest, module_path)
+                reviewer = SandboxedSkillReviewer(
+                    manifest["name"], module_path, self.timeout_seconds, self.memory_mb,
+                    self.container_image,
+                )
+                if not self.sandbox:
+                    raise ValueError("dynamic skills require EVALAGENT_SKILL_SANDBOX=true")
+                self.register(
+                    manifest["name"], reviewer, manifest["version"],
+                    manifest.get("description", "Dynamic review skill"), module_path, True,
+                    tuple(manifest.get("permissions", [])),
+                )
         return self.list()
 
     def _validate_manifest(self, manifest: dict, module_path: str) -> None:
