@@ -20,7 +20,7 @@ class TaskQueue:
 
     def __init__(
         self, handler: Callable[[Dict[str, Any]], None], workers: int = 2,
-        redis_url: str = "", max_attempts: int = 3, lease_seconds: int = 60,
+        redis_url: str = "", max_attempts: int = 3, lease_seconds: int = 120,
         on_dead_letter: Optional[Callable[[Dict[str, Any], str], None]] = None,
     ):
         self.handler = handler

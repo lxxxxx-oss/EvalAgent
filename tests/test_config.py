@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evalagent.config import load_dotenv
+from evalagent.config import Settings, load_dotenv
 
 
 class DotenvTests(unittest.TestCase):
@@ -31,3 +31,31 @@ class DotenvTests(unittest.TestCase):
                 self.assertEqual("custom", os.environ["EVALAGENT_LLM_PROVIDER"])
         finally:
             os.unlink(path)
+
+
+class QueueLeaseSettingsTests(unittest.TestCase):
+    def test_queue_lease_defaults_to_harness_timeout(self):
+        with patch.dict(
+            os.environ, {"EVALAGENT_TIMEOUT_SECONDS": "90"}, clear=True
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(90, settings.timeout_seconds)
+        self.assertEqual(90, settings.queue_lease_seconds)
+
+    def test_queue_lease_can_explicitly_exceed_harness_timeout(self):
+        with patch.dict(os.environ, {
+            "EVALAGENT_TIMEOUT_SECONDS": "90",
+            "EVALAGENT_QUEUE_LEASE_SECONDS": "120",
+        }, clear=True):
+            settings = Settings.from_env()
+        self.assertEqual(120, settings.queue_lease_seconds)
+
+    def test_queue_lease_cannot_be_shorter_than_harness_timeout(self):
+        with patch.dict(os.environ, {
+            "EVALAGENT_TIMEOUT_SECONDS": "120",
+            "EVALAGENT_QUEUE_LEASE_SECONDS": "60",
+        }, clear=True):
+            with self.assertRaisesRegex(
+                ValueError, "cannot be smaller than EVALAGENT_TIMEOUT_SECONDS"
+            ):
+                Settings.from_env()

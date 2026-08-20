@@ -113,7 +113,7 @@ class Settings:
     session_ttl_seconds: int = 3600
     webhook_max_age_seconds: int = 600
     queue_max_attempts: int = 3
-    queue_lease_seconds: int = 60
+    queue_lease_seconds: Optional[int] = None
     skill_timeout_seconds: int = 30
     skill_memory_mb: int = 256
     skill_sandbox: bool = True
@@ -130,6 +130,20 @@ class Settings:
     alert_smtp_host: str = ""
     alert_email_to: str = ""
     continuous_eval_seconds: int = 0
+
+    def __post_init__(self) -> None:
+        """Keep the Redis delivery lease aligned with the Harness runtime budget."""
+        lease_seconds = (
+            self.timeout_seconds
+            if self.queue_lease_seconds is None
+            else self.queue_lease_seconds
+        )
+        if lease_seconds < self.timeout_seconds:
+            raise ValueError(
+                "EVALAGENT_QUEUE_LEASE_SECONDS cannot be smaller than "
+                "EVALAGENT_TIMEOUT_SECONDS"
+            )
+        object.__setattr__(self, "queue_lease_seconds", lease_seconds)
 
     def resolved_llm(self) -> Dict[str, object]:
         """Resolve a named provider to the existing OpenAI-compatible transport."""
@@ -290,7 +304,11 @@ class Settings:
             session_ttl_seconds=_int("EVALAGENT_SESSION_TTL_SECONDS", 3600),
             webhook_max_age_seconds=_int("EVALAGENT_WEBHOOK_MAX_AGE_SECONDS", 600),
             queue_max_attempts=_int("EVALAGENT_QUEUE_MAX_ATTEMPTS", 3),
-            queue_lease_seconds=_int("EVALAGENT_QUEUE_LEASE_SECONDS", 60),
+            queue_lease_seconds=(
+                _int("EVALAGENT_QUEUE_LEASE_SECONDS", 120)
+                if os.getenv("EVALAGENT_QUEUE_LEASE_SECONDS", "").strip()
+                else None
+            ),
             skill_timeout_seconds=_int("EVALAGENT_SKILL_TIMEOUT_SECONDS", 30),
             skill_memory_mb=_int("EVALAGENT_SKILL_MEMORY_MB", 256),
             skill_sandbox=_bool("EVALAGENT_SKILL_SANDBOX", True),

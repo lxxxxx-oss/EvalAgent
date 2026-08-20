@@ -6,3 +6,6 @@ __pycache__/
 
 # 本地学习与分析文档，不上传
 docs/learning/
+
+# 本地开发工具配置，不上传
+.claude/settings.local.json
