@@ -24,6 +24,7 @@ class RuntimeState(TypedDict, total=False):
     repository: str
     pull_request: Optional[int]
     tenant_id: str
+    repository_context: Any
     diff: str
     parsed: Dict[str, Any]
     findings: list
@@ -53,7 +54,7 @@ class ReviewHarness:
 
     def run(
         self, task_id: str, repository: str, pull_request: Optional[int], diff: str,
-        tenant_id: str = "default",
+        tenant_id: str = "default", repository_context=None,
     ) -> ReviewReport:
         task = self.store.get(task_id)
         if task and task.get("state") == TaskState.SUCCESS.value and task.get("report"):
@@ -62,6 +63,8 @@ class ReviewHarness:
             "task_id": task_id, "repository": repository,
             "pull_request": pull_request, "diff": diff, "tenant_id": tenant_id,
         }
+        if repository_context is not None:
+            state["repository_context"] = repository_context
         self._ctx.step = max([item["step"] for item in (task or {}).get("trace", [])] or [0])
         self._ctx.task_id = task_id
         checkpoints = self.store.load_checkpoints(task_id)
@@ -113,9 +116,11 @@ class ReviewHarness:
 
     def resume(
         self, task_id: str, repository: str, pull_request: Optional[int], diff: str,
-        tenant_id: str = "default",
+        tenant_id: str = "default", repository_context=None,
     ) -> ReviewReport:
-        return self.run(task_id, repository, pull_request, diff, tenant_id)
+        return self.run(
+            task_id, repository, pull_request, diff, tenant_id, repository_context
+        )
 
     def _planning(self, state: RuntimeState) -> Dict[str, Any]:
         parsed = parse_unified_diff(state["diff"])
@@ -134,6 +139,7 @@ class ReviewHarness:
             contextual(
                 state["task_id"], state["diff"], parsed,
                 repository=state["repository"], tenant_id=state.get("tenant_id", "default"),
+                repository_context=state.get("repository_context"),
             )
             if contextual else self.reviewer.review(state["diff"], parsed)
         )

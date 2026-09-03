@@ -55,10 +55,23 @@ def to_markdown(report: Dict[str, Any]) -> str:
                 item.get("evidence", ""),
                 "```",
                 "",
-                "**Suggested fix:** %s" % item.get("fix", ""),
-                "",
-                "**Suggested test:** %s" % item.get("test", ""),
-                "",
             ]
         )
+        supporting = item.get("supporting_evidence") or []
+        if supporting:
+            lines.extend(["**Supporting repository evidence**", ""])
+            for evidence in supporting:
+                lines.extend([
+                    "- `%s:%s`: `%s`" % (
+                        evidence.get("path", ""), evidence.get("line", 0),
+                        str(evidence.get("content", "")).replace("`", "'")[:500],
+                    ),
+                ])
+            lines.append("")
+        lines.extend([
+            "**Suggested fix:** %s" % item.get("fix", ""),
+            "",
+            "**Suggested test:** %s" % item.get("test", ""),
+            "",
+        ])
     return "\n".join(lines) + "\n"

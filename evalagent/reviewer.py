@@ -208,9 +208,11 @@ class OpenAICompatibleReviewer(Reviewer):
             '{"action":"final","findings":[{"rule_id":"...",'
             '"severity":"critical|high|medium|low","title":"...",'
             '"explanation":"...","path":"...","line":1,"evidence":"...",'
-            '"fix":"...","test":"...","confidence":0.0}]}. '
+            '"fix":"...","test":"...","confidence":0.0,'
+            '"supporting_evidence":[{"path":"...","line":1,"content":"..."}]}]}. '
             "Use the TOOL parameter schemas in the managed context. Use a tool only when evidence "
-            "is missing. Report only defects introduced by added lines."
+            "is missing. If a repository tool reports unavailable context, continue with Diff-only "
+            "evidence instead of retrying the same request. Report only defects introduced by added lines."
         ) % tool_names
         system = (
             (self.system_prompt or "You are a senior secure code reviewer operating in a bounded agent loop.")
@@ -250,7 +252,10 @@ class OpenAICompatibleReviewer(Reviewer):
         schema = (
             'Return JSON only: {"findings":[{"rule_id":"...","severity":"critical|high|medium|low",'
             '"title":"...","explanation":"...","path":"...","line":1,"evidence":"...",'
-            '"fix":"...","test":"...","confidence":0.0}]}. Report only actionable defects introduced '
+            '"fix":"...","test":"...","confidence":0.0,'
+            '"supporting_evidence":[{"path":"...","line":1,"content":"..."}]}]}. '
+            "Supporting evidence is optional and must quote exact repository context returned by a tool. "
+            "Report only actionable defects introduced "
             "by added lines. Do not report style preferences. Line numbers must be new-file line numbers."
         )
         payload = {
@@ -315,6 +320,28 @@ class OpenAICompatibleReviewer(Reviewer):
                 severity = Severity(str(raw.get("severity", "medium")).lower())
             except ValueError:
                 severity = Severity.MEDIUM
+            supporting = []
+            raw_supporting = raw.get("supporting_evidence") or []
+            if not isinstance(raw_supporting, list):
+                raw_supporting = []
+            for value in raw_supporting[:5]:
+                if not isinstance(value, dict):
+                    continue
+                try:
+                    supporting_line = int(value.get("line", 0))
+                except (TypeError, ValueError):
+                    continue
+                supporting_path = str(value.get("path", ""))[:300]
+                supporting_content = str(value.get("content", "")).strip()[:500]
+                if supporting_path and supporting_line > 0 and supporting_content:
+                    supporting.append({
+                        "path": supporting_path, "line": supporting_line,
+                        "content": supporting_content,
+                    })
+            try:
+                confidence = float(raw.get("confidence", 0.7))
+            except (TypeError, ValueError):
+                confidence = 0.7
             findings.append(
                 Finding(
                     rule_id=str(raw.get("rule_id", "LLM-REVIEW"))[:80],
@@ -326,7 +353,8 @@ class OpenAICompatibleReviewer(Reviewer):
                     evidence=str(raw.get("evidence", ""))[:240],
                     fix=str(raw.get("fix", ""))[:2000],
                     test=str(raw.get("test", ""))[:2000],
-                    confidence=max(0.0, min(1.0, float(raw.get("confidence", 0.7)))),
+                    confidence=max(0.0, min(1.0, confidence)),
+                    supporting_evidence=supporting,
                 )
             )
         return findings

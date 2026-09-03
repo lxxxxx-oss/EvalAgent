@@ -130,6 +130,12 @@ class Settings:
     alert_smtp_host: str = ""
     alert_email_to: str = ""
     continuous_eval_seconds: int = 0
+    repository_context_enabled: bool = True
+    repository_context_max_files: int = 6
+    repository_context_max_bytes: int = 64 * 1024
+    repository_context_max_file_bytes: int = 16 * 1024
+    repository_context_max_lines: int = 200
+    repository_context_max_results: int = 20
 
     def __post_init__(self) -> None:
         """Keep the Redis delivery lease aligned with the Harness runtime budget."""
@@ -246,6 +252,11 @@ class Settings:
             raise ValueError(
                 "EVALAGENT_CONTEXT_RESERVED_TOKENS must be smaller than the context budget"
             )
+        if self.repository_context_max_file_bytes > self.repository_context_max_bytes:
+            raise ValueError(
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_FILE_BYTES cannot exceed "
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_BYTES"
+            )
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -326,5 +337,23 @@ class Settings:
             alert_email_to=os.getenv("EVALAGENT_ALERT_EMAIL_TO", ""),
             continuous_eval_seconds=_non_negative_int(
                 "EVALAGENT_CONTINUOUS_EVAL_SECONDS", 0
+            ),
+            repository_context_enabled=_bool(
+                "EVALAGENT_REPOSITORY_CONTEXT_ENABLED", True
+            ),
+            repository_context_max_files=_int(
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_FILES", 6
+            ),
+            repository_context_max_bytes=_int(
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_BYTES", 64 * 1024
+            ),
+            repository_context_max_file_bytes=_int(
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_FILE_BYTES", 16 * 1024
+            ),
+            repository_context_max_lines=_int(
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_LINES", 200
+            ),
+            repository_context_max_results=_int(
+                "EVALAGENT_REPOSITORY_CONTEXT_MAX_RESULTS", 20
             ),
         )

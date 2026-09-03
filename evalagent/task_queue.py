@@ -161,4 +161,7 @@ class TaskQueue:
 
     def close(self) -> None:
         self._stop.set()
-        self._executor.shutdown(wait=False)
+        # A successful Harness write can precede the handler's final metrics
+        # and rollout writes. Wait for those in-flight writes so callers can
+        # safely close the Store or remove a temporary database afterwards.
+        self._executor.shutdown(wait=True)

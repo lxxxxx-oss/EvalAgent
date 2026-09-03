@@ -319,13 +319,18 @@ class ApiHandler(BaseHTTPRequestHandler):
                 pr = payload.get("pull_request")
                 if pr is not None and not isinstance(pr, int):
                     raise ValueError("pull_request must be an integer")
+                head_sha = payload.get("head_sha", "")
+                if not isinstance(head_sha, str):
+                    raise ValueError("head_sha must be a string")
                 args = (str(payload.get("repository", "")), str(payload.get("diff", "")), pr)
                 if query.get("async", ["false"])[0].lower() == "true":
-                    result = self.service.enqueue_review(*args, tenant_id=principal.tenant_id)
+                    result = self.service.enqueue_review(
+                        *args, tenant_id=principal.tenant_id, head_sha=head_sha
+                    )
                     self._send_json(202, result)
                 else:
                     self._send_json(201, self.service.create_review(
-                        *args, tenant_id=principal.tenant_id
+                        *args, tenant_id=principal.tenant_id, head_sha=head_sha
                     ))
                 self.service.store.audit(
                     principal.tenant_id, principal.username, "review.create",

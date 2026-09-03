@@ -14,6 +14,7 @@
 - 自研 Agent Runtime、持久化 checkpoint、执行预算与任务断点续跑
 - 带 Tool Registry、参数 Schema 校验和结构化 Observation 的有界 Agent Loop
 - 覆盖任务、工具、反馈、记忆、观察与 Diff 的统一 Context Window 和逐轮压缩
+- 固定到 PR head SHA 的有限仓库上下文、符号定义/引用查询和辅助证据复核
 - Working/Episodic/Semantic 分层记忆、租户级检索、任务归档与过期清理
 - Redis Streams ACK、Worker 租约、指数退避重试和死信队列
 - Webhook delivery 幂等、重放时间窗与评论 upsert
@@ -114,6 +115,21 @@ $env:EVALAGENT_LLM_MODEL = '<model-name>'
 EVALAGENT_LLM_PROVIDER=deepseek
 EVALAGENT_DEEPSEEK_API_KEY=你的真实APIKey
 ```
+
+## 有限仓库上下文
+
+配置 LLM 后，GitHub Webhook 任务会把 PR 的 `head.sha` 和 `base.sha` 保存到任务输入。LLM Agent 需要补充证据时，可以通过 Tool Registry 按不可变的 `head.sha` 读取源文件、查找符号定义或查找有限引用。搜索范围只包含变更源文件及其直接本地导入，不提供 Shell，也不会把整个仓库发送给模型。主 Finding 仍必须定位到 Diff 新增行；跨文件内容只能作为 `supporting_evidence`，并由 Evidence Agent 再次从相同 commit 校验。
+
+默认限制为最多 6 个文件、总计 64 KiB 返回内容、单次 16 KiB、200 行和 20 条查询结果。`.env`、私钥、二进制文件、依赖目录与构建产物会被拒绝。GitHub 文件读取失败、未配置 LLM 或 API 请求没有提供 `head_sha` 时，系统自动保留原来的 Diff-only 行为。直接调用 `/v1/reviews` 时可以额外传入 `head_sha`；GitHub Webhook 会自动提供。
+
+相关配置包括：
+
+- `EVALAGENT_REPOSITORY_CONTEXT_ENABLED`；
+- `EVALAGENT_REPOSITORY_CONTEXT_MAX_FILES`；
+- `EVALAGENT_REPOSITORY_CONTEXT_MAX_BYTES`；
+- `EVALAGENT_REPOSITORY_CONTEXT_MAX_FILE_BYTES`；
+- `EVALAGENT_REPOSITORY_CONTEXT_MAX_LINES`；
+- `EVALAGENT_REPOSITORY_CONTEXT_MAX_RESULTS`。
 
 ## 评测与提示词进化
 
@@ -326,6 +342,7 @@ HTTP / GitHub Webhook
         ├── DiffParser
         ├── Redis Streams / ACK / lease / retry / DLQ
         ├── ContextManager (unified token budget / iterative context compression)
+        ├── RepositoryContext (pinned commit / bounded files / definitions / references)
         ├── MemoryManager (working / episodic / semantic / consolidation / expiry)
         └── MultiAgentCoordinator
               ├── Planner：按语言、文件和风险域分解任务
@@ -341,4 +358,4 @@ HTTP / GitHub Webhook
               └── Arbiter：合并冲突并裁决最终 findings
 ```
 
-Harness 由项目内 `AgentRuntime` 控制状态流转：`PENDING → PLANNING → EXECUTING → REVIEWING → SUCCESS`。LLM Specialist 在有界 Agent Loop 中依据 Tool Registry 暴露的参数 Schema 选择 Diff 搜索、变更行读取、文件列表和记忆检索工具；Runtime 在调用前校验参数，并把结果或错误写成结构化 Observation。ContextManager 每轮重新组合任务、工具 Schema、Critic 反馈、历史记忆、最新 Observation 与风险排序后的 Diff，共享统一 Token 预算。MemoryManager 按租户与仓库检索历史经验，任务结束后把裁决摘要归档为 Episodic Memory、释放 Working Memory，并在 Recall 前清理过期记录。步骤和时间预算耗尽后，Agent 进入既有重试/交接流程。协作协议仍为 `规划 → 初审 → 质疑 → 反思/补证 → 验证 → 裁决`，消息、工具观察、重试、任务交接和最终裁决均随任务持久化。
+Harness 由项目内 `AgentRuntime` 控制状态流转：`PENDING → PLANNING → EXECUTING → REVIEWING → SUCCESS`。LLM Specialist 在有界 Agent Loop 中依据 Tool Registry 暴露的参数 Schema 选择 Diff 搜索、变更行读取、文件列表、记忆检索，以及按 PR head SHA 固定的有限仓库文件/定义/引用工具；Runtime 在调用前校验参数，并把结果或错误写成结构化 Observation。ContextManager 每轮重新组合任务、工具 Schema、Critic 反馈、历史记忆、最新 Observation 与风险排序后的 Diff，共享统一 Token 预算。跨文件证据只能作为辅助证据，Evidence Agent 会在相同 commit 上重新验证，Finding 的主位置仍必须是新增行。MemoryManager 按租户与仓库检索历史经验，任务结束后把裁决摘要归档为 Episodic Memory、释放 Working Memory，并在 Recall 前清理过期记录。步骤和时间预算耗尽后，Agent 进入既有重试/交接流程。协作协议仍为 `规划 → 初审 → 质疑 → 反思/补证 → 验证 → 裁决`，消息、工具观察、重试、任务交接和最终裁决均随任务持久化。

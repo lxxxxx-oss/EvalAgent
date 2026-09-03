@@ -37,6 +37,20 @@ class GitHubClient:
         )
         return body.decode("utf-8", errors="replace")
 
+    def fetch_comparison_diff(
+        self, repository: str, base_sha: str, head_sha: str,
+    ) -> str:
+        """Fetch an immutable compare Diff instead of a moving PR URL."""
+        refs = "%s...%s" % (
+            urllib.parse.quote(str(base_sha), safe=""),
+            urllib.parse.quote(str(head_sha), safe=""),
+        )
+        body = self._request(
+            "GET", "https://api.github.com/repos/%s/compare/%s" % (repository, refs),
+            accept="application/vnd.github.v3.diff", raw=True,
+        )
+        return body.decode("utf-8", errors="replace")
+
     def post_comment(self, api_url: str, markdown: str) -> None:
         url = api_url.rstrip("/") + "/comments"
         request = urllib.request.Request(

@@ -135,6 +135,7 @@ class CollaborationState(TypedDict, total=False):
     task_id: str
     repository: str
     tenant_id: str
+    repository_context: Any
     bus: CollaborationBus
     plan: ReviewPlan
     specialist_findings: List[Finding]
@@ -278,7 +279,9 @@ class CriticAgent:
 class EvidenceAgent:
     name = "evidence-agent"
 
-    def reproduce(self, finding: Finding, parsed: ParsedDiff) -> Reproduction:
+    def reproduce(
+        self, finding: Finding, parsed: ParsedDiff, repository_context=None,
+    ) -> Reproduction:
         line = next(
             (item.content for item in parsed.added_lines
              if item.path == finding.path and item.line == finding.line), ""
@@ -296,9 +299,24 @@ class EvidenceAgent:
         }
         exact_evidence = bool(line and finding.evidence and finding.evidence.strip() in line.strip())
         reproducible = signatures.get(finding.rule_id, exact_evidence)
+        supporting = list(getattr(finding, "supporting_evidence", []) or [])
+        supporting_valid = True
+        if supporting:
+            supporting_valid = bool(repository_context) and all(
+                isinstance(item, dict) and repository_context.verify_evidence(
+                    item.get("path", ""), item.get("line", 0), item.get("content", "")
+                )
+                for item in supporting
+            )
+            reproducible = reproducible and supporting_valid
+        detail = "independent changed-line evidence check"
+        if supporting:
+            detail += "; repository evidence %s" % (
+                "verified" if supporting_valid else "did not match the pinned commit"
+            )
         return Reproduction(
             finding_key(finding), reproducible,
-            "independent changed-line evidence check",
+            detail,
             line.strip()[:240] if reproducible else "No independently matching changed-line evidence.",
         )
 
@@ -421,12 +439,15 @@ class MultiAgentCoordinator(Reviewer):
     def review_with_context(
         self, task_id: str, diff: str, parsed: ParsedDiff,
         repository: str = "", tenant_id: str = "default",
+        repository_context=None,
     ) -> List[Finding]:
         state: CollaborationState = {
             "task_id": task_id, "diff": diff, "parsed": parsed,
             "repository": repository, "tenant_id": tenant_id,
             "bus": CollaborationBus(task_id, self.store),
         }
+        if repository_context is not None:
+            state["repository_context"] = repository_context
         result = self.runtime.execute(
             state,
             [
@@ -532,7 +553,7 @@ class MultiAgentCoordinator(Reviewer):
                 limit=max(1, min(int(limit), 10)),
             )
 
-        return ToolRegistry([
+        tools = [
             AgentTool(
                 "search_diff",
                 "Search the PR diff for an exact case-insensitive text fragment.",
@@ -581,7 +602,52 @@ class MultiAgentCoordinator(Reviewer):
                 },
                 recall_memory,
             ),
-        ])
+        ]
+        repository_context = state.get("repository_context")
+        if repository_context is not None:
+            tools.extend([
+                AgentTool(
+                    "read_repository_file",
+                    "Read a bounded line range from one source file at the PR's pinned commit.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "start_line": {"type": "integer", "minimum": 1},
+                            "end_line": {"type": "integer", "minimum": 0},
+                        },
+                        "required": ["path"], "additionalProperties": False,
+                    },
+                    repository_context.read_file,
+                ),
+                AgentTool(
+                    "find_definition",
+                    "Find a symbol definition in changed files and their direct local imports.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "symbol": {"type": "string"},
+                            "from_path": {"type": "string"},
+                        },
+                        "required": ["symbol"], "additionalProperties": False,
+                    },
+                    repository_context.find_definition,
+                ),
+                AgentTool(
+                    "find_references",
+                    "Find bounded symbol references in changed files and direct local imports.",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "symbol": {"type": "string"},
+                            "from_path": {"type": "string"},
+                        },
+                        "required": ["symbol"], "additionalProperties": False,
+                    },
+                    repository_context.find_references,
+                ),
+            ])
+        return ToolRegistry(tools)
 
     def _run_agent_loop(
         self, state: CollaborationState, agent: Reviewer,
@@ -641,12 +707,16 @@ class MultiAgentCoordinator(Reviewer):
         findings = list(result.output or [])
         if not all(isinstance(item, Finding) for item in findings):
             raise TypeError("agent loop final output must contain Finding objects")
-        return findings, {
+        execution = {
             "loop_steps": result.steps, "loop_stop_reason": result.stop_reason,
             "context": last_context["metadata"], "memories_recalled": len(memories),
             "tools_available": len(tools.names()),
             "tool_calls": len(result.observations),
         }
+        repository_context = state.get("repository_context")
+        if repository_context is not None:
+            execution["repository_context"] = repository_context.stats()
+        return findings, execution
 
     def _invoke_agent(
         self, state: CollaborationState, agent: Reviewer,
@@ -866,7 +936,9 @@ class MultiAgentCoordinator(Reviewer):
     def _evidence_node(self, state: CollaborationState) -> Dict[str, Any]:
         reproductions = {}
         for finding in state["specialist_findings"]:
-            reproduction = self.evidence_agent.reproduce(finding, state["parsed"])
+            reproduction = self.evidence_agent.reproduce(
+                finding, state["parsed"], state.get("repository_context")
+            )
             reproductions[reproduction.finding_key] = reproduction
             self._emit(
                 state, self.evidence_agent.name, self.verifier.name, "evidence_report",
@@ -949,7 +1021,7 @@ class MultiAgentCoordinator(Reviewer):
     def _make_summary(self, state: CollaborationState) -> dict:
         outcomes = state.get("agent_outcomes", [])
         decisions = state.get("decisions", {})
-        return {
+        summary = {
             "protocol": "plan-challenge-revise-evidence-verify-arbitrate",
             "roles": [
                 self.planner.name, "specialists", self.critic.name,
@@ -995,3 +1067,7 @@ class MultiAgentCoordinator(Reviewer):
             "approved_findings": sum(1 for item in decisions.values() if item.approved),
             "rejected_findings": sum(1 for item in decisions.values() if not item.approved),
         }
+        repository_context = state.get("repository_context")
+        if repository_context is not None:
+            summary["repository_context"] = repository_context.stats()
+        return summary

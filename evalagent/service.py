@@ -16,6 +16,7 @@ from .models import TaskState, TraceEvent
 from .observability import AlertManager, Observability
 from .postgres_store import create_store
 from .report import to_markdown
+from .repository_context import RepositoryContextSession
 from .reviewer import (
     OpenAICompatibleReviewer, ReliabilityRuleReviewer, SecurityRuleReviewer,
 )
@@ -141,11 +142,43 @@ class ReviewService:
         )
         return self._build_llm_reviewer(candidate["prompt"]) if candidate else None
 
+    def _repository_context(self, task: Dict[str, Any], diff: str):
+        """Build a lazy, commit-pinned context session or degrade to Diff-only."""
+        if not self.settings.repository_context_enabled or not self.llm_config:
+            return None
+        task_input = task.get("input") or {}
+        ref = str(task_input.get("head_sha") or "")
+        if not ref:
+            return None
+        try:
+            installation_id = task_input.get("installation_id")
+            client = self.github_client_for_installation(
+                int(installation_id) if installation_id is not None else None
+            )
+            return RepositoryContextSession(
+                client, task["repository"], ref,
+                parse_unified_diff(diff).files,
+                max_files=self.settings.repository_context_max_files,
+                max_total_bytes=self.settings.repository_context_max_bytes,
+                max_file_bytes=self.settings.repository_context_max_file_bytes,
+                max_lines=self.settings.repository_context_max_lines,
+                max_results=self.settings.repository_context_max_results,
+            )
+        except Exception as exc:
+            self.store.audit(
+                task.get("tenant_id", "default"), "system",
+                "repository_context.unavailable", task.get("id", ""),
+                {"reason": str(exc)[:500], "fallback": "diff-only"},
+            )
+            metrics.inc("repository_context_unavailable_total")
+            return None
+
     def _run_review(
         self, task_id: str, repository: str, pull_request: Optional[int],
         diff: str, tenant_id: str,
     ):
         task = self.store.get(task_id, tenant_id) or {}
+        repository_context = self._repository_context(task, diff)
         deployment = self.store.get_deployment(tenant_id, "llm-review")
         evolved = self._active_evolved_reviewers(tenant_id)
         if (
@@ -162,7 +195,10 @@ class ReviewService:
                     self.store, canary_reviewer, self.settings.max_steps,
                     self.settings.timeout_seconds, observability=self.observability,
                 )
-                return harness.run(task_id, repository, pull_request, diff, tenant_id)
+                return harness.run(
+                    task_id, repository, pull_request, diff, tenant_id,
+                    repository_context,
+                )
         if evolved:
             tenant_reviewer = self._build_coordinator(
                 self.registry.reviewers() + evolved
@@ -171,8 +207,14 @@ class ReviewService:
                 self.store, tenant_reviewer, self.settings.max_steps,
                 self.settings.timeout_seconds, observability=self.observability,
             )
-            return harness.run(task_id, repository, pull_request, diff, tenant_id)
-        return self.harness.run(task_id, repository, pull_request, diff, tenant_id)
+            return harness.run(
+                task_id, repository, pull_request, diff, tenant_id,
+                repository_context,
+            )
+        return self.harness.run(
+            task_id, repository, pull_request, diff, tenant_id,
+            repository_context,
+        )
 
     def _run_shadow(
         self, task_id: str, tenant_id: str, diff: str, primary_report,
@@ -268,15 +310,23 @@ class ReviewService:
 
     def _create_task(
         self, repository: str, diff: str, pull_request: Optional[int], source: str,
-        tenant_id: str = "default",
+        tenant_id: str = "default", head_sha: str = "", base_sha: str = "",
+        installation_id: Optional[int] = None,
     ) -> str:
         task_id = str(uuid.uuid4())
         encoded = diff.encode("utf-8")
         assignment = self.releases.assignment(tenant_id, "llm-review", task_id)
-        self.store.create(task_id, repository, pull_request, {
+        task_input = {
             "source": source, "diff_bytes": len(encoded), "diff_sha256": hashlib.sha256(encoded).hexdigest(),
             "release_lane": assignment["lane"], "shadow": assignment["shadow"],
-        }, tenant_id)
+        }
+        if head_sha:
+            task_input["head_sha"] = head_sha
+        if base_sha:
+            task_input["base_sha"] = base_sha
+        if installation_id is not None:
+            task_input["installation_id"] = installation_id
+        self.store.create(task_id, repository, pull_request, task_input, tenant_id)
         self.store.save_task_payload(task_id, diff)
         return task_id
 
@@ -295,11 +345,13 @@ class ReviewService:
 
     def create_review(
         self, repository: str, diff: str, pull_request: Optional[int] = None,
-        source: str = "api", tenant_id: str = "default",
+        source: str = "api", tenant_id: str = "default", head_sha: str = "",
     ) -> Dict[str, Any]:
         self._validate_review(repository, diff)
         self._authorize_repository(tenant_id, repository)
-        task_id = self._create_task(repository, diff, pull_request, source, tenant_id)
+        task_id = self._create_task(
+            repository, diff, pull_request, source, tenant_id, head_sha=head_sha
+        )
         try:
             with self.observability.span(
                 "review", task_id, task_id=task_id, tenant_id=tenant_id,
@@ -325,11 +377,14 @@ class ReviewService:
     def enqueue_review(
         self, repository: str, diff: str, pull_request: Optional[int] = None,
         source: str = "api", github_issue_url: str = "", installation_id: Optional[int] = None,
-        tenant_id: str = "default",
+        tenant_id: str = "default", head_sha: str = "",
     ) -> Dict[str, Any]:
         self._validate_review(repository, diff)
         self._authorize_repository(tenant_id, repository)
-        task_id = self._create_task(repository, diff, pull_request, source, tenant_id)
+        task_id = self._create_task(
+            repository, diff, pull_request, source, tenant_id,
+            head_sha=head_sha, installation_id=installation_id,
+        )
         self.queue.submit({
             "task_id": task_id, "repository": repository, "pull_request": pull_request,
             "github_issue_url": github_issue_url, "installation_id": installation_id,
@@ -351,14 +406,36 @@ class ReviewService:
                 if payload.get("installation_id") else self.github
             )
             client.ensure_repository_access(payload["repository"])
-            diff = client.fetch_diff(payload["diff_url"])
+            task_input = task.get("input") or {}
+            head_sha = str(task_input.get("head_sha") or "")
+            base_sha = str(task_input.get("base_sha") or "")
+            context_fallback = ""
+            if head_sha and base_sha:
+                try:
+                    diff = client.fetch_comparison_diff(
+                        payload["repository"], base_sha, head_sha
+                    )
+                except Exception as exc:
+                    # Preserve review availability, but never combine a moving
+                    # PR Diff with repository context pinned to an older SHA.
+                    diff = client.fetch_diff(payload["diff_url"])
+                    context_fallback = "pinned Diff unavailable: %s" % str(exc)[:300]
+            else:
+                diff = client.fetch_diff(payload["diff_url"])
             self._validate_review(payload["repository"], diff)
             encoded = diff.encode("utf-8")
             self.store.save_task_payload(task_id, diff)
-            self.store.update_task_input(task_id, {
+            updates = {
                 "diff_pending": False, "diff_bytes": len(encoded),
                 "diff_sha256": hashlib.sha256(encoded).hexdigest(),
-            })
+            }
+            if context_fallback:
+                updates.update({
+                    "head_sha": "", "base_sha": "",
+                    "repository_context_fallback": context_fallback,
+                })
+                metrics.inc("repository_context_pinned_diff_fallback_total")
+            self.store.update_task_input(task_id, updates)
         if diff is None:
             raise PermanentTaskError("task payload no longer exists")
         try:
@@ -433,12 +510,17 @@ class ReviewService:
         repository = (payload.get("repository") or {}).get("full_name", "")
         number = payload.get("number")
         diff_url = pull.get("diff_url")
+        head_sha = str((pull.get("head") or {}).get("sha", ""))
+        base_sha = str((pull.get("base") or {}).get("sha", ""))
         if not repository or not isinstance(number, int) or not diff_url:
             raise ValueError("invalid GitHub pull_request payload")
         self._authorize_repository(tenant_id, repository)
         task_id = self._create_deferred_task(
             repository, number, "github-webhook", tenant_id,
-            {"diff_url": diff_url},
+            {
+                "diff_url": diff_url, "head_sha": head_sha,
+                "base_sha": base_sha, "installation_id": installation_id,
+            },
         )
         self.queue.submit({
             "task_id": task_id, "repository": repository, "pull_request": number,
