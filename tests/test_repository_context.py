@@ -159,6 +159,29 @@ class RepositoryContextTests(unittest.TestCase):
         self.assertEqual(1, summary["repository_context"]["tool_calls"])
         self.assertEqual(2, summary["agent_loop_steps"])
 
+    def test_known_shell_rule_can_use_pinned_auxiliary_signature_but_still_needs_anchor(self):
+        context, _client = self.session()
+        finding = Finding(
+            "SEC-SUBPROCESS-SHELL", Severity.HIGH, "Cross-file shell call",
+            "The added wrapper call reaches a shell-enabled subprocess.",
+            "app.py", 1, "execute_command(user_input)",
+            "Replace the shell call with a constrained argument list.",
+            "Add a test with shell metacharacters.", .9,
+        )
+        parsed = parse_unified_diff(DIFF)
+        self.assertFalse(EvidenceAgent().reproduce(finding, parsed, context).reproducible)
+        finding.supporting_evidence = [{
+            "path": "utils/command.py", "line": 2,
+            "content": "subprocess.run(value, shell=True)",
+        }]
+        self.assertTrue(EvidenceAgent().reproduce(finding, parsed, context).reproducible)
+        self.assertFalse(EvidenceAgent().reproduce(finding, parsed).reproducible)
+        finding.evidence = "an invented changed line"
+        self.assertFalse(EvidenceAgent().reproduce(finding, parsed, context).reproducible)
+        finding.evidence = "execute_command(user_input)"
+        finding.supporting_evidence[0]["content"] = 1
+        self.assertFalse(EvidenceAgent().reproduce(finding, parsed, context).reproducible)
+
 
 class RepositoryContextServiceTests(unittest.TestCase):
     def setUp(self):

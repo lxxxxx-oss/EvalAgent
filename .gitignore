@@ -9,3 +9,6 @@ docs/learning/
 
 # 本地开发工具配置，不上传
 .claude/settings.local.json
+
+# Local, timestamped repository-context evaluation reports
+output/repository-context-evaluation/

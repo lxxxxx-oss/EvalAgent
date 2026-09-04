@@ -131,6 +131,29 @@ EVALAGENT_DEEPSEEK_API_KEY=你的真实APIKey
 - `EVALAGENT_REPOSITORY_CONTEXT_MAX_LINES`；
 - `EVALAGENT_REPOSITORY_CONTEXT_MAX_RESULTS`。
 
+### 仓库上下文专项评测
+
+`evaluation_data/repository_context_24.jsonl` 是独立于原 100 个 Diff 基准的受控跨文件数据集：12 个风险/干净配对，共 24 个案例；Validation 16 个、Holdout 8 个，按仓库隔离。每对的 Diff 完全相同，仅直接导入文件的实现不同。`head_sha` 在此数据集中是模拟快照的内容摘要，不是真实 Git commit。
+
+```powershell
+# 重新生成数据（会覆盖该生成文件）
+python scripts/generate_repository_context_dataset.py
+# 只校验快照、Diff、配对和仓库隔离，不访问模型
+python scripts/run_repository_context_evaluation.py
+# 完整离线冒烟测试，只测接线，不生成检测效果指标
+python scripts/run_repository_context_evaluation.py --mode smoke --split all
+# 已配置固定 LLM 后显式运行；会调用模型接口并产生费用
+python scripts/run_repository_context_evaluation.py --mode llm --split validation
+# 完成 Validation 调试并冻结配置后，再运行最终检查
+python scripts/run_repository_context_evaluation.py --mode llm --split holdout
+```
+
+A/B 两组使用同一模型、Prompt、温度、预算和本地规则，唯一功能差异是是否提供仓库上下文工具；复用 Coordinator、AgentLoop 和全部质检节点，但不涉及 Webhook、队列、数据库、GitHub 回写和自动修复。每次创建独立会话、关闭记忆与进化 Skill；模型不接收样本标签或标准答案。模型失败、预算耗尽或发生兜底会按失败计分，不会被当作正确的空结果。
+
+真实模型模式记录 Precision/Recall/F1、高风险召回、干净准确率、配对准确率、调用数、耗时和上下文读取量；`--repeats` 可用于重复测量，重复运行不增加独立样本数量。当前传输层未提供 Token usage，报告中的 Token 和费用留空。默认只跑 Validation；Holdout 仅输出聚合结果，但其源码样本已公开，不能称作独立保密盲测集。结果保存在 `output/repository-context-evaluation/` 的时间戳目录并被 Git 忽略，不会自动激活新配置或更新版本。
+
+这些受控样本用于验证有限跨文件上下文的相对作用和后续回归，不足以证明生产效果；离线 smoke 通过也不能当作 LLM 检测能力提升。样本按对相关，Holdout 仅有 4 对，百分比波动会很大；当前只覆盖“新增调用 → 直接依赖”，没有验证反向寻找全部调用方。LLM 模式使用固定的评测 Prompt，不读取线上进化版本。
+
 ## 评测与提示词进化
 
 服务启动时会建立基础验证集和隐藏回归集。候选提示词不会接受调用方提供的“回归分数”作为上线依据，而是：

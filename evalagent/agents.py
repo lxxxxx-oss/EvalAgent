@@ -286,29 +286,40 @@ class EvidenceAgent:
             (item.content for item in parsed.added_lines
              if item.path == finding.path and item.line == finding.line), ""
         )
-        normalized = line.replace(" ", "")
-        signatures = {
-            "SEC-EVAL": ("eval(" in line or "exec(" in line),
-            "SEC-SUBPROCESS-SHELL": "shell=True" in normalized,
-            "SEC-HARDCODED-SECRET": any(
-                token in line.lower() for token in ("password", "secret", "token", "api_key")
-            ),
-            "SEC-SQL-CONCAT": any(token in line for token in ("execute(", "query(")),
-            "REL-DEBUG-PRINT": "print(" in line or "console.log(" in line,
-            "REL-EMPTY-EXCEPT": "except" in line,
-        }
+        def matches_signature(source: str) -> bool:
+            normalized = source.replace(" ", "")
+            signatures = {
+                "SEC-EVAL": ("eval(" in source or "exec(" in source),
+                "SEC-SUBPROCESS-SHELL": "shell=True" in normalized,
+                "SEC-HARDCODED-SECRET": any(
+                    token in source.lower() for token in ("password", "secret", "token", "api_key")
+                ),
+                "SEC-SQL-CONCAT": any(token in source for token in ("execute(", "query(")),
+                "REL-DEBUG-PRINT": "print(" in source or "console.log(" in source,
+                "REL-EMPTY-EXCEPT": "except" in source,
+            }
+            return signatures.get(finding.rule_id, True)
+
         exact_evidence = bool(line and finding.evidence and finding.evidence.strip() in line.strip())
-        reproducible = signatures.get(finding.rule_id, exact_evidence)
         supporting = list(getattr(finding, "supporting_evidence", []) or [])
         supporting_valid = True
         if supporting:
             supporting_valid = bool(repository_context) and all(
-                isinstance(item, dict) and repository_context.verify_evidence(
+                isinstance(item, dict) and isinstance(item.get("content"), str)
+                and repository_context.verify_evidence(
                     item.get("path", ""), item.get("line", 0), item.get("content", "")
                 )
                 for item in supporting
             )
-            reproducible = reproducible and supporting_valid
+        signature_matches = matches_signature(line)
+        if supporting and supporting_valid:
+            signature_matches = signature_matches or any(
+                matches_signature(item["content"]) for item in supporting
+            )
+        # A verified auxiliary quote may supply the sink signature, but can
+        # never replace the required added-line anchor. This is a static
+        # evidence check, not proof of reachability or a dynamic reproduction.
+        reproducible = exact_evidence and supporting_valid and signature_matches
         detail = "independent changed-line evidence check"
         if supporting:
             detail += "; repository evidence %s" % (
